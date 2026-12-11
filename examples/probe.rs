@@ -16,20 +16,29 @@ fn main() {
         let name = path.file_name().and_then(|v| v.to_str()).unwrap_or(arg);
         match sw_rs::read_file(path) {
             Ok(model) => {
-                let tris = model.mesh().triangle_count();
-                let verts = model.mesh().positions.len();
-                let bounds = model.mesh().bounds();
                 let nodes = sw_rs::tree_node_count(model.assembly_tree.as_ref());
-                let bbox = match bounds {
-                    Some((lo, hi)) => format!(
-                        "bbox [{:.0},{:.0},{:.0}]..[{:.0},{:.0},{:.0}]",
-                        lo[0], lo[1], lo[2], hi[0], hi[1], hi[2]
-                    ),
-                    None => "bbox n/a".to_string(),
-                };
-                println!(
-                    "OK   {name}: {verts} verts / {tris} tris, nodes={nodes}, {bbox}"
-                );
+                if model.has_brep() {
+                    let bodies: usize = model.brep.iter().map(|m| m.bodies.len()).sum();
+                    let faces: usize = model.brep.iter().map(|m| m.faces.len()).sum();
+                    let edges: usize = model.brep.iter().map(|m| m.edges.len()).sum();
+                    println!(
+                        "OK   {name}: B-REP {bodies} bodies / {faces} faces / {edges} edges, nodes={nodes}"
+                    );
+                } else {
+                    let tris = model.mesh().triangle_count();
+                    let verts = model.mesh().positions.len();
+                    let bounds = model.mesh().bounds();
+                    let bbox = match bounds {
+                        Some((lo, hi)) => format!(
+                            "bbox [{:.0},{:.0},{:.0}]..[{:.0},{:.0},{:.0}]",
+                            lo[0], lo[1], lo[2], hi[0], hi[1], hi[2]
+                        ),
+                        None => "bbox n/a".to_string(),
+                    };
+                    println!(
+                        "OK   {name}: {verts} verts / {tris} tris, nodes={nodes}, {bbox}"
+                    );
+                }
                 ok += 1;
             }
             Err(e) => {

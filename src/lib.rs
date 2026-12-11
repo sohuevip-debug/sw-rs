@@ -31,6 +31,10 @@
 pub mod assembly;
 pub mod container;
 pub mod display;
+pub mod xb;
+
+/// Re-export of the pure-Rust exact B-rep type produced by the X_B path.
+pub use parasolid_core::brep::BrepModel;
 
 use std::path::Path;
 
@@ -79,6 +83,9 @@ pub struct Model {
     pub name: String,
     pub unit: Unit,
     mesh: Mesh,
+    /// Exact B-reps recovered from Parasolid X_B streams, when the file had no
+    /// baked display tessellation (legacy parts). Empty for display-mesh parts.
+    pub brep: Vec<BrepModel>,
     /// Component instance tree, when the input is an assembly whose XML tree
     /// could be parsed. Geometry never depends on this being present.
     pub assembly_tree: Option<assembly::AssemblyNode>,
@@ -89,6 +96,11 @@ pub struct Model {
 impl Model {
     pub fn mesh(&self) -> &Mesh {
         &self.mesh
+    }
+
+    /// True when this document carries exact B-rep geometry (X_B path).
+    pub fn has_brep(&self) -> bool {
+        !self.brep.is_empty()
     }
 }
 
@@ -119,14 +131,24 @@ pub fn read_from_sections(sections: Vec<container::Section>, name: &str) -> Resu
         .map(|s| s.payload.as_slice());
 
     let Some(display) = display else {
-        let has_x_b = sections.iter().any(|s| {
-            s.name.contains("FeatureBodies") || s.name.contains("LocalBodies")
+        // No baked tessellation: recover the exact B-rep from Parasolid X_B.
+        // This is the normal case for legacy (e.g. SW2011) parts.
+        let result = xb::read_brep(&sections).map_err(|e| format!("{name}: {e}"))?;
+        let solids = result.solids();
+        let faces = result.faces();
+        let mut diagnostics = vec![format!(
+            "recovered {solids} B-rep bodies / {faces} faces from {} Parasolid X_B stream(s) (exact geometry, no display mesh).",
+            result.stream_count
+        )];
+        diagnostics.extend(result.diagnostics);
+        return Ok(Model {
+            name: name.to_string(),
+            unit: Unit::Millimeter,
+            mesh: Mesh::default(),
+            brep: result.models,
+            assembly_tree: None,
+            diagnostics,
         });
-        return Err(format!(
-            "{name}: no display mesh. This file stores geometry only as a Parasolid X_B body{}; \
-             open its STEP/XT export or save it with a display list in SolidWorks.",
-            if has_x_b { " (legacy or kernel-only part)" } else { "" }
-        ));
     };
 
     let mesh = display::parse_display_lists(display)?
@@ -152,6 +174,7 @@ pub fn read_from_sections(sections: Vec<container::Section>, name: &str) -> Resu
         name: name.to_string(),
         unit: Unit::Millimeter,
         mesh,
+        brep: Vec::new(),
         assembly_tree,
         diagnostics,
     })

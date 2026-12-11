@@ -6,11 +6,15 @@ license = "AGPL-3.0-only"
 description = "Pure-Rust reader for SolidWorks .sldprt/.sldasm display tessellation. No CAD kernel required."
 readme = "README.md"
 
+[workspace]
+members = ["vendor/parasolid-core"]
+
 [dependencies]
 flate2 = "1"
 crc32fast = "1"
 memchr = "2"
 quick-xml = { version = "0.41", default-features = false, features = ["encoding"] }
+parasolid-core = { path = "vendor/parasolid-core" }
 
 [[example]]
 name = "probe"
