@@ -247,7 +247,41 @@ fn map_stream(stream: &Stream) -> Result<BrepModel, String> {
 /// Non-fatal per-stream problems are returned in `diagnostics`; a document
 /// with at least one mapped body is a success.
 pub fn read_brep(sections: &[Section]) -> Result<XbResult, String> {
+    let (streams, mut diagnostics) = collect_streams(sections);
+
+    if streams.is_empty() {
+        return Err("no Parasolid X_B stream found in this document".into());
+    }
+
+    let mut models = Vec::new();
+    for stream in &streams {
+        match map_stream(stream) {
+            Ok(model) => models.push(model),
+            Err(e) => diagnostics.push(e),
+        }
+    }
+    if models.is_empty() {
+        return Err(format!(
+            "no X_B stream could be mapped to a B-rep: {}",
+            diagnostics.join("; ")
+        ));
+    }
+    Ok(XbResult { models, diagnostics, stream_count: streams.len() })
+}
+
+/// Extract the raw Parasolid `PS\0\0` streams held by a document.
+///
+/// The bytes are the untouched binary transmit streams, which is what other
+/// Parasolid tooling expects when it is handed an `.x_b` payload.
+pub fn raw_streams(sections: &[Section]) -> Vec<(String, Vec<u8>)> {
+    let (streams, _) = collect_streams(sections);
+    streams.into_iter().map(|stream| (stream.source, stream.bytes)).collect()
+}
+
+/// Find every Parasolid stream in a set of container sections.
+fn collect_streams(sections: &[Section]) -> (Vec<Stream>, Vec<String>) {
     let mut streams = Vec::new();
+    let mut diagnostics = Vec::new();
 
     // Primary and ghost partitions (present in both legacy and modern parts).
     for sec in sections {
@@ -258,7 +292,7 @@ pub fn read_brep(sections: &[Section]) -> Result<XbResult, String> {
                 Err(e) => {
                     // A broken partition must not abort other geometry sources.
                     if streams.is_empty() {
-                        return Err(e);
+                        diagnostics.push(e);
                     }
                 }
             }
@@ -293,25 +327,7 @@ pub fn read_brep(sections: &[Section]) -> Result<XbResult, String> {
         }
     }
 
-    if streams.is_empty() {
-        return Err("no Parasolid X_B stream found in this document".into());
-    }
-
-    let mut models = Vec::new();
-    let mut diagnostics = Vec::new();
-    for stream in &streams {
-        match map_stream(stream) {
-            Ok(model) => models.push(model),
-            Err(e) => diagnostics.push(e),
-        }
-    }
-    if models.is_empty() {
-        return Err(format!(
-            "no X_B stream could be mapped to a B-rep: {}",
-            diagnostics.join("; ")
-        ));
-    }
-    Ok(XbResult { models, diagnostics, stream_count: streams.len() })
+    (streams, diagnostics)
 }
 
 /// Result of an X_B read.

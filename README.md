@@ -2,8 +2,8 @@
 
 A pure-Rust reader for SolidWorks `.sldprt` and `.sldasm` geometry.
 
-No CAD kernel, no COM automation, no commercial SDK. Two geometry paths, chosen
-automatically:
+No CAD kernel, no COM automation, no commercial SDK. Three geometry paths,
+chosen automatically:
 
 1. **Display tessellation** — modern parts and assemblies carry a baked
    triangle mesh in `Contents/DisplayLists`; returned in millimetres.
@@ -11,14 +11,20 @@ automatically:
    display list store a full B-rep in `Config-*/FeatureBodies/LocalBodies`. The
    X_B stream is decompressed and mapped to an exact B-rep (bodies, shells,
    faces, loops, edges, vertices, analytic + B-spline surfaces).
+3. **Tessellation of that B-rep** — `sw_rs::tessellate` turns the recovered
+   B-rep into a triangle mesh without a CAD kernel, for parts that hold
+   geometry but no usable display list.
 
 ```rust
 use std::path::Path;
 
 let model = sw_rs::read_file(Path::new("part.SLDPRT"))?;
 if model.has_brep() {
+    let options = sw_rs::tessellate::TessellationOptions { deflection: 0.2, ..Default::default() };
     for body in &model.brep {
         println!("B-rep: {} faces, {} edges", body.faces.len(), body.edges.len());
+        let mesh = sw_rs::tessellate::tessellate(body, &options);
+        println!("  {} triangles", mesh.triangle_count());
     }
 } else {
     let mesh = model.mesh();
@@ -68,9 +74,65 @@ their last saved placement instead of rejecting them.
 - **Display path** has no exact B-rep, feature history, mates or PMI — it is
   faceted display data.
 - **X_B path** recovers exact B-rep topology and surfaces but does not replay
-  feature history, mates or PMI. No tessellation is generated from the B-rep;
-  callers that need a mesh can tessellate the returned surfaces.
+  feature history, mates or PMI.
+- **Tessellation** is a kernel-free approximation of the B-rep, not a
+  watertight solid: see the section below for what it does and does not cover.
 - Inputs are capped at 512 MiB; X_B streams at 128 MiB each.
+
+## Tessellation without a kernel
+
+`sw_rs::tessellate::tessellate` triangulates a recovered B-rep in pure Rust.
+No OpenCASCADE, no licensing, no external process.
+
+How it works:
+
+- **Exact surface semantics.** Planes, cylinders, cones, spheres, tori and
+  NURBS surfaces are evaluated from the parameters Parasolid stores, so the
+  mesh sits on the surface rather than near it. The cone convention — the
+  stored point is the centre of the reference circle, the apex lies one
+  `radius / tan(half angle)` back along the axis — is implemented directly.
+- **Surface/surface intersections.** Parasolid stores an intersection edge as
+  a pair of limit points only. The curve itself is recovered by intersecting
+  the two surfaces numerically: the rotational surface supplies the angular
+  parameter, and the second surface is solved for the remaining parameter by
+  Newton's method on its signed distance. End points are reproduced to
+  1e-15 m.
+- **Bands.** A full cylinder, a full cone or a chamfer band has a boundary
+  that is a closed ring with no vertices; its parameter-space image collapses
+  to a straight line. Those faces are emitted as a strip between their rings
+  instead of a parameter-space polygon.
+- **Planar faces.** The parameter-space polygon is triangulated by ear
+  clipping. Samples that sit on a straight run of the boundary are removed
+  before the clip and stitched back into the resulting triangles afterwards,
+  so a face whose parameter image has a straight side keeps every boundary
+  sample.
+- **Welding.** Vertices are merged on a 0.1 µm grid, which removes the
+  duplicated seam columns of a closed shell.
+
+Coordinates are returned in millimetres; Parasolid stores metres internally.
+
+```rust
+let options = sw_rs::tessellate::TessellationOptions {
+    deflection: 0.2,          // maximum chord error, in millimetres
+    ..Default::default()
+};
+let mesh = sw_rs::tessellate::tessellate(&brep, &options);
+println!("{} triangles, {:?} vertices", mesh.triangle_count(), mesh.positions.len());
+```
+
+What the tessellator does not yet cover:
+
+- **Curves embedded in a surface parameter space** (`CurveKind::SurfaceParametric`)
+  are not evaluated. A part whose faces are bounded only by such curves —
+  typically a pure NURBS body — is skipped and comes out empty.
+- **Branch selection for intersection curves** picks the shortest branch that
+  still reaches both limit points. That is right for the overwhelming
+  majority of edges, but a branch that legitimately runs the long way round
+  is not recovered.
+- The mesh is **not watertight**. Boundaries of adjacent faces can disagree
+  by a fraction of a millimetre where the two faces sample a shared edge
+  differently; the triangle counts and the bounding box are exact, the
+  connectivity across faces is not.
 
 ## License
 

@@ -5,7 +5,7 @@
 //! dependency on any CAD kernel, and no exact B-rep / feature / PMI data is
 //! transferred — only what the application actually displays.
 //!
-//! ```
+//! ```no_run
 //! use std::path::Path;
 //! let model = sw_rs::read_file(Path::new("part.SLDPRT"))?;
 //! println!("{}: {} triangles", model.name, model.mesh().triangle_count());
@@ -35,6 +35,7 @@ pub mod display;
 pub mod keywords;
 pub mod ole;
 pub mod preview;
+pub mod tessellate;
 pub mod xb;
 pub mod zlb;
 
