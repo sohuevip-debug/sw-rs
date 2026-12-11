@@ -44,6 +44,13 @@ struct Model {
 
 fn sibling(path: &str) -> Result<String, String> {
     let name = path.rsplit(['/', '\\']).next().unwrap_or_default();
+    // Virtual components are referenced through a scratch directory and carry
+    // the instance name in front of a `^` separator, e.g. `1^jack.SLDPRT`.
+    // The real sibling file is the part after the separator.
+    let name = match name.rsplit_once('^') {
+        Some((_, file)) if !file.is_empty() => file,
+        _ => name,
+    };
     if name.is_empty()
         || name.len() > 512
         || name.contains([':', '\0'])

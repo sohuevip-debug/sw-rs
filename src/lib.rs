@@ -41,6 +41,10 @@ pub mod zlb;
 /// Re-export of the pure-Rust exact B-rep type produced by the X_B path.
 pub use parasolid_core::brep::BrepModel;
 
+/// Re-export of the vendored Parasolid reader so downstream crates can reach
+/// the full B-rep type set without depending on `parasolid-core` themselves.
+pub use parasolid_core;
+
 use std::path::Path;
 
 /// Length unit of every coordinate emitted by this crate.
