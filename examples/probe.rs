@@ -1,4 +1,5 @@
-//! Diagnostic: read real .sldprt/.sldasm files and report mesh counts/bounds.
+//! Diagnostic: read real .sldprt/.sldasm files and report mesh counts/bounds,
+//! appearance, metadata and preview information.
 //! Usage: cargo run --release --example probe -- <file> [file...]
 
 use std::path::Path;
@@ -17,12 +18,34 @@ fn main() {
         match sw_rs::read_file(path) {
             Ok(model) => {
                 let nodes = sw_rs::tree_node_count(model.assembly_tree.as_ref());
+                let appearance = match model.dominant_appearance() {
+                    Some(a) => format!(
+                        "rgb=#{:02X}{:02X}{:02X}{}",
+                        a.rgb[0],
+                        a.rgb[1],
+                        a.rgb[2],
+                        if a.name.is_empty() {
+                            String::new()
+                        } else {
+                            format!(" '{}'", a.name)
+                        }
+                    ),
+                    None => "none".to_string(),
+                };
+                let meta = match &model.keywords {
+                    Some(k) => format!("cfg={}/feat={}", k.configurations.len(), k.features.len()),
+                    None => "none".to_string(),
+                };
+                let preview = match &model.preview {
+                    Some(p) => format!("{}x{}", p.width, p.height),
+                    None => "none".to_string(),
+                };
                 if model.has_brep() {
                     let bodies: usize = model.brep.iter().map(|m| m.bodies.len()).sum();
                     let faces: usize = model.brep.iter().map(|m| m.faces.len()).sum();
                     let edges: usize = model.brep.iter().map(|m| m.edges.len()).sum();
                     println!(
-                        "OK   {name}: B-REP {bodies} bodies / {faces} faces / {edges} edges, nodes={nodes}"
+                        "OK   {name}: B-REP {bodies}b/{faces}f/{edges}e nodes={nodes} app={appearance} meta={meta} prev={preview}"
                     );
                 } else {
                     let tris = model.mesh().triangle_count();
@@ -36,7 +59,7 @@ fn main() {
                         None => "bbox n/a".to_string(),
                     };
                     println!(
-                        "OK   {name}: {verts} verts / {tris} tris, nodes={nodes}, {bbox}"
+                        "OK   {name}: {verts}v/{tris}t nodes={nodes} {bbox} app={appearance} meta={meta} prev={preview}"
                     );
                 }
                 ok += 1;

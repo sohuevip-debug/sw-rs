@@ -28,10 +28,15 @@
 //! referenced parts are still reachable. `assembly::plan` is exposed for
 //! callers that need the instance tree as metadata.
 
+pub mod appearance;
 pub mod assembly;
 pub mod container;
 pub mod display;
+pub mod keywords;
+pub mod ole;
+pub mod preview;
 pub mod xb;
+pub mod zlb;
 
 /// Re-export of the pure-Rust exact B-rep type produced by the X_B path.
 pub use parasolid_core::brep::BrepModel;
@@ -89,6 +94,13 @@ pub struct Model {
     /// Component instance tree, when the input is an assembly whose XML tree
     /// could be parsed. Geometry never depends on this being present.
     pub assembly_tree: Option<assembly::AssemblyNode>,
+    /// Appearance records found in the document. The first entry normally
+    /// describes the geometry carried by the display list.
+    pub appearances: Vec<appearance::Appearance>,
+    /// Document metadata: configurations and the feature tree.
+    pub keywords: Option<keywords::Keywords>,
+    /// Embedded preview image, when the document carries one.
+    pub preview: Option<preview::Preview>,
     /// Non-fatal notes about what was or was not transferred.
     pub diagnostics: Vec<String>,
 }
@@ -101,6 +113,11 @@ impl Model {
     /// True when this document carries exact B-rep geometry (X_B path).
     pub fn has_brep(&self) -> bool {
         !self.brep.is_empty()
+    }
+
+    /// The document's dominant appearance, if any was recorded.
+    pub fn dominant_appearance(&self) -> Option<&appearance::Appearance> {
+        self.appearances.first()
     }
 }
 
@@ -118,8 +135,42 @@ pub fn read_bytes(bytes: &[u8], name: &str) -> Result<Model, String> {
     if bytes.len() > MAX_INPUT_BYTES {
         return Err(format!("{name}: exceeds the 512 MiB input limit"));
     }
+    // SolidWorks 2016-2019 wrote a plain OLE compound document; later
+    // versions use their own block container.
+    if ole::is_compound_document(bytes) {
+        let streams = ole::read_streams(bytes)
+            .map_err(|e| format!("{name}: {e}"))?
+            .ok_or_else(|| format!("{name}: not a compound document"))?;
+        return read_ole_document(streams, name);
+    }
     let sections = container::read_sections(bytes)?;
     read_from_sections(sections, name)
+}
+
+/// Read a legacy OLE-based document.
+///
+/// The compound document holds the same logical sections as the block
+/// container, except that streams whose name ends in `__ZLB` carry a ZLB
+/// envelope around the payload.
+fn read_ole_document(streams: Vec<ole::Stream>, name: &str) -> Result<Model, String> {
+    let mut sections = Vec::new();
+    for stream in streams {
+        let payload = if stream.name.ends_with("__ZLB") {
+            match zlb::decompress(&stream.data) {
+                Some(inner) => inner,
+                None => stream.data,
+            }
+        } else {
+            stream.data
+        };
+        sections.push(container::Section { name: stream.name, payload });
+    }
+    let mut model = read_from_sections(sections, name)?;
+    model.diagnostics.insert(
+        0,
+        "read a legacy OLE compound-document container (SolidWorks 2016-2019 layout).".into(),
+    );
+    Ok(model)
 }
 
 /// Read a document from already-inflated sections (e.g. an embedded virtual
@@ -129,6 +180,33 @@ pub fn read_from_sections(sections: Vec<container::Section>, name: &str) -> Resu
     let display = sections.iter()
         .find(|s| s.name.eq_ignore_ascii_case("Contents/DisplayLists"))
         .map(|s| s.payload.as_slice());
+
+    // Appearance records and metadata are optional; collect them from every
+    // section because SolidWorks spreads them across the display list, the
+    // configuration store and the third-party store.
+    let mut appearances = Vec::new();
+    for section in &sections {
+        appearances.extend(appearance::parse_visual_properties(&section.payload));
+    }
+    let keywords = sections
+        .iter()
+        .find(|s| {
+            s.name.eq_ignore_ascii_case("swXmlContents/KeyWords")
+                || s.name.eq_ignore_ascii_case("KeyWords")
+                || s.name.eq_ignore_ascii_case("Contents/KeyWords")
+        })
+        .and_then(|s| keywords::parse_keywords(&s.payload));
+    let preview = preview::select_preview(
+        &sections
+            .iter()
+            .filter(|s| {
+                let name = s.name.to_ascii_lowercase();
+                name == "preview" || name == "previewpng"
+                    || name == "contents/preview" || name == "contents/previewpng"
+            })
+            .map(|s| s.payload.as_slice())
+            .collect::<Vec<_>>(),
+    );
 
     let Some(display) = display else {
         // No baked tessellation: recover the exact B-rep from Parasolid X_B.
@@ -147,6 +225,9 @@ pub fn read_from_sections(sections: Vec<container::Section>, name: &str) -> Resu
             mesh: Mesh::default(),
             brep: result.models,
             assembly_tree: None,
+            appearances,
+            keywords,
+            preview,
             diagnostics,
         });
     };
@@ -169,6 +250,24 @@ pub fn read_from_sections(sections: Vec<container::Section>, name: &str) -> Resu
     {
         diagnostics.push("assembly instance tree could not be parsed; geometry is unaffected.".into());
     }
+    if !appearances.is_empty() {
+        let first = &appearances[0];
+        diagnostics.push(format!(
+            "read {} appearance record(s); primary colour #{:02X}{:02X}{:02X} ({}).",
+            appearances.len(),
+            first.rgb[0],
+            first.rgb[1],
+            first.rgb[2],
+            if first.name.is_empty() { "unnamed material" } else { &first.name }
+        ));
+    }
+    if let Some(keywords) = &keywords {
+        diagnostics.push(format!(
+            "read {} configuration(s) and {} feature(s) from the document metadata.",
+            keywords.configurations.len(),
+            keywords.features.len()
+        ));
+    }
 
     Ok(Model {
         name: name.to_string(),
@@ -176,6 +275,9 @@ pub fn read_from_sections(sections: Vec<container::Section>, name: &str) -> Resu
         mesh,
         brep: Vec::new(),
         assembly_tree,
+        appearances,
+        keywords,
+        preview,
         diagnostics,
     })
 }
