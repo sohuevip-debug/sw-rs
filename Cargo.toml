@@ -1,0 +1,17 @@
+[package]
+name = "sw-rs"
+version = "0.1.0"
+edition = "2021"
+license = "AGPL-3.0-only"
+description = "Pure-Rust reader for SolidWorks .sldprt/.sldasm display tessellation. No CAD kernel required."
+readme = "README.md"
+
+[dependencies]
+flate2 = "1"
+crc32fast = "1"
+memchr = "2"
+quick-xml = { version = "0.41", default-features = false, features = ["encoding"] }
+
+[[example]]
+name = "probe"
+path = "examples/probe.rs"
